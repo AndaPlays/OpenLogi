@@ -4,10 +4,11 @@ The implementation recognizes only the measured `046d:0b1c`, usage
 `ff32:0074` vendor collection. This is **A50 Gen 5**, not A50 X. Audio
 continues to use the system USB Audio driver; OpenLogi changes no audio routes.
 
-Standalone enumeration sends separate 64-byte battery, ChatMix and hardware
-volume requests. Each query has a two-second deadline covering open, write and
-response. The agent refreshes the readings during normal inventory
-reconciliation, including the recovery scan (approximately 29 seconds without
+Standalone enumeration sends separate 64-byte battery, ChatMix, hardware
+volume and Bluetooth requests. The agent uses one vendor channel for volume
+and Bluetooth and keeps it open for spontaneous updates. Opens and requests
+are bounded by two-second deadlines. The agent refreshes the readings during
+normal inventory reconciliation, including the recovery scan (approximately 29 seconds without
 another event). Malformed or unrelated reports are ignored within the deadline.
 A failed query leaves the headset visible and does not block the other readings.
 The agent retains the last successful battery reading. ChatMix and volume are
@@ -75,7 +76,8 @@ cargo build --locked -p openlogi -p openlogi-agent -p openlogi-desktop
 ```
 
 Use the same `OPENLOGI_PROFILE=dev` and XDG environment in all terminals.
-Agent and clients now use IPC version 49; do not reuse an older debug agent.
+Agent and clients must come from the same build. Older development builds can
+also report IPC version 49 while carrying an earlier snapshot format.
 Start the real development agent, then the CLI and GUI:
 
 ```sh
@@ -180,8 +182,8 @@ frames use the same volume command and step offset as those responses.
 The [byte-exact capture](astro-a50-gen5-volume-wheel-arch.json) is used
 by the decoder test.
 
-The agent keeps the volume GET channel open between scans and publishes
-matching handle-`0x00` wheel events to clients immediately. It closes the
+The agent keeps the headset channel open between scans and publishes
+matching handle-`0x00` volume and Bluetooth events to clients. It closes the
 reader before replacing the baseline in a scan or suspending device I/O.
 The GET remains the initial and recovery reading. A failed listener is
 reopened on the next successful scan.
@@ -242,6 +244,105 @@ to 64 bytes.
 Two other reports were recorded by header only (`02 0c 07 00 0c 00`).
 Their meaning is unknown. The confirmed Bluetooth reports describe link
 state and contain no peer name or address.
+
+To test OpenLogi's Bluetooth display, start the agent while the phone is
+connected. Verify that the open Device tab shows **Bluetooth · Connected**
+and the agent-backed CLI shows `headset-bluetooth=connected`. Disconnect
+and reconnect the phone with the GUI open, then compare the new readings.
+Also turn the wheel to check that the volume display still follows.
+If the base has no valid Bluetooth reading, both clients show an unknown
+state.
+
+### OpenLogi Bluetooth hardware test on Arch Linux
+
+The Linux x86_64 build (IPC 49) used base commit
+`8fe2e6188ea1e59e09c5d419af3b517a5c64b7a4` and source diff SHA-256
+`b1c9674fc4e505a1f381af7558abb6c1940ef26b7d7992d92976b029179ddf05`.
+The packaged archive's SHA-256 was
+`3c6b08ee2eb1169df0af8f799a2483332954a1cbe2de93832fab8a8eabb6541f`.
+
+Both clients showed Connected at startup with the phone connected and
+silent. Phone and USB audio were audible together. USB audio remained
+audible while Bluetooth disconnected. The Game PCM was running in all
+477 samples before the USB cable cycle, with one start and an advancing
+playback pointer in all 476 sampled intervals.
+
+The tester observed that the phone stayed connected across the USB cable
+cycle. The running agent published the first complete snapshot 2.69 s
+after udev reported USB add, with Bluetooth Connected, battery 82%,
+ChatMix `6/12` and volume `12/21`. The GUI returned to the device
+overview. After reopening the headset tile, both clients showed
+Connected → Disconnected → Connected. The CLI also showed wheel steps
+`14/21 → 13/21 → 12/21`, and the GUI matched the final step.
+
+### Microphone boom reports on Arch Linux
+
+The base stayed on PC with the phone disconnected. A passive capture on
+interface 8 and a PipeWire A50 Mic peak meter recorded the following
+observations. No microphone waveform was stored.
+
+| Boom | Peak samples | Maximum linear peak | HID report prefix (hex) |
+| --- | ---: | ---: | --- |
+| Down before movement | 307 | 0.033356 | No report |
+| Up | 108 | 0 | `02 0c 07 00 0c 00 00 00 00 0a` |
+| Down | 130 | 0.027206 | `02 0c 07 00 0c 00 00 00 00 0b` |
+| Up | 99 | 0 | `02 0c 07 00 0c 00 00 00 00 0a` |
+| Down | 345 | 0.33551 | `02 0c 07 00 0c 00 00 00 00 0b` |
+
+All four reports were 64 bytes with 54 zero bytes after the prefix.
+Offset 9, counting the report ID at offset 0, was `0x0a` for boom up
+and `0x0b` for boom down. The common header also occurred during the
+earlier passive Bluetooth capture, where only the header was retained.
+The control run below captured that report in full.
+
+#### USB reconnect and Bluetooth control
+
+On 2026-11-28, separate USB reconnect tests held the boom in place. The
+capture was passive, with the OpenLogi agent stopped and no HID requests.
+
+| Boom | USB add to HID open | Capture after open | HID reports | A50 Mic speech peak |
+| --- | ---: | ---: | ---: | --- |
+| Up above detent | 70.3 ms | 55.9 s | 0 | 0 across 540 samples |
+| Down | 66.2 ms | 31.1 s | 0 | 0.076691 max across 228 samples |
+
+Neither reconnect provided an initial HID reading within the observed
+window. Reports sent before the interface was opened were outside the
+capture window. No startup status GET has been verified.
+
+With the boom down and stationary, connecting and disconnecting the
+phone produced both the dedicated Bluetooth report and a `0x0c` report:
+
+| Phone | Bluetooth report prefix (hex) | Additional report prefix (hex) |
+| --- | --- | --- |
+| Connected | `02 0c 04 00 0e 00 01` | `02 0c 07 00 0c 00 00 00 00 0f` |
+| Disconnected | `02 0c 04 00 0e 00 00` | `02 0c 07 00 0c 00 00 00 00 0b` |
+
+All reports were 64 bytes and zero-padded after the listed prefix.
+In particular, `0x0b` can occur without boom movement.
+
+#### Boom movement with Bluetooth connected
+
+In a second passive capture on 2026-11-28, the base stayed on PC and the
+phone remained connected. The `0x0c` reports shared the nine-byte prefix
+`02 0c 07 00 0c 00 00 00 00`, followed by the status byte and 54 zero
+bytes. Only peak values were recorded from A50 Mic.
+
+| Boom | Byte 9 (hex) | Peak samples | Maximum linear peak |
+| --- | --- | ---: | ---: |
+| Down | `0x0f` | 138 | 0.03418 |
+| Up above detent | `0x0e` | 129 | 0 |
+| Down | `0x0f` | 306 | 0.015762 |
+
+| A50 Mic | Phone disconnected | Phone connected |
+| --- | --- | --- |
+| Muted, boom up | `0x0a` | `0x0e` |
+| Signal, boom down | `0x0b` | `0x0f` |
+
+In all four measured states the microphone was muted when bit 0 was
+clear and carried signal when bit 0 was set. Bit 2 followed Bluetooth.
+The dedicated `0x0e` command remains the confirmed Bluetooth reading.
+Until a valid `0x0c` report arrives after startup or reconnect, the
+microphone state is unknown.
 
 ### PLAYSYNC on Arch Linux
 
