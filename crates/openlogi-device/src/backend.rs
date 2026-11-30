@@ -191,6 +191,8 @@ pub trait HidBackend: Send + Sync {
     }
 
     /// Subscribe to node connect/disconnect events.
+    ///
+    /// A backend may leave out nodes it knows belong to another vendor.
     fn watch(&self) -> Result<HotplugStream, BackendError>;
 }
 
