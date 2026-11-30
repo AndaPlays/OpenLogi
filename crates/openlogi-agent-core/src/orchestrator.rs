@@ -2241,14 +2241,14 @@ impl Orchestrator {
         }
     }
 
-    /// Update one online headset's hardware volume and wake IPC observers.
+    /// Update one online headset's live reading and wake IPC observers.
     ///
     /// The device remains in the same inventory with its other readings and
     /// settings intact. This does not run the inventory reconciliation path.
-    pub fn update_headset_volume(
+    pub fn update_headset_reading(
         &mut self,
         address: &openlogi_core::device::RawDeviceAddress,
-        step: u8,
+        reading: openlogi_core::device::HeadsetReading,
     ) {
         let InventoryState::Ready { standalone, .. } = &mut self.inventory else {
             return;
@@ -2259,8 +2259,7 @@ impl Orchestrator {
         else {
             return;
         };
-        if device.headset_volume != Some(step) {
-            device.headset_volume = Some(step);
+        if device.apply_headset_reading(reading) {
             self.publish_inventory();
         }
     }

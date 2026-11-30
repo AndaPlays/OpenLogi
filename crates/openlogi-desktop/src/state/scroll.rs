@@ -313,6 +313,7 @@ mod tests {
                 battery: None,
                 chat_mix: None,
                 headset_volume: None,
+                headset_bluetooth: None,
                 settings_revision: 0,
                 stale_pairings: Vec::new(),
             };

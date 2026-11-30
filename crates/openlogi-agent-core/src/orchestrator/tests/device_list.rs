@@ -164,6 +164,7 @@ fn build_devices_keeps_serial_backed_standalone_lights_beside_hidpp_devices() {
         battery: None,
         chat_mix: None,
         headset_volume: None,
+        headset_bluetooth: None,
     };
 
     let devices = build_devices(

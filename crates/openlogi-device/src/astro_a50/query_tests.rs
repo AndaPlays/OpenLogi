@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use hidpp::async_trait;
 use hidpp::channel::HidppChannel;
 
-use super::{open_volume_watch, query_battery};
+use openlogi_core::device::{HeadsetBluetooth, HeadsetReading};
+
+use super::{open_headset_watch, query_battery};
 use crate::backend::{
     BackendError, HidBackend, HotplugStream, NodeId, NodeInfo, RawChannel, RawWriter,
 };
@@ -127,7 +129,7 @@ fn backend(reports: Vec<Vec<u8>>) -> (Backend, Writes) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn wheel_stream_publishes_measured_reports_without_more_output_requests() {
+async fn headset_stream_publishes_measured_reports_without_more_output_requests() {
     let capture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../docs/diagnostics/astro-a50-gen5-volume-wheel-arch.json"
     ))
@@ -148,31 +150,69 @@ async fn wheel_stream_publishes_measured_reports_without_more_output_requests() 
         })
         .collect();
 
-    // An event already queued before the GET reply is not the baseline.
+    // The volume baseline supersedes the earlier wheel report. The next wheel
+    // report arrives while the Bluetooth GET is pending and must be kept.
     let mut initial_reply = wheel_reports[0].clone();
     initial_reply[5] = 0x0c;
     initial_reply[8] = 17;
+    let mut bluetooth_reply = vec![0; 64];
+    bluetooth_reply[..7].copy_from_slice(&[0x02, 0x0c, 0x04, 0, 0x0e, 0x0d, 1]);
+    let mut connected = bluetooth_reply.clone();
+    connected[5] = 0;
+    let mut disconnected = connected.clone();
+    disconnected[6] = 0;
+    let mut invalid = disconnected.clone();
+    invalid[6] = 2;
     let mut queued = vec![
         wheel_reports[0].clone(),
         initial_reply.clone(),
+        wheel_reports[1].clone(),
+        bluetooth_reply.clone(),
         initial_reply,
+        bluetooth_reply,
+        invalid,
+        disconnected[..7].to_vec(),
+        disconnected,
     ];
     queued.extend(wheel_reports);
+    queued.push(connected);
     let (backend, writes) = backend(queued);
-    let (initial, mut watch) = open_volume_watch(&backend, &node()).await.unwrap();
-    assert_eq!(initial, 17);
+    let mut initial = Vec::new();
+    let mut watch = open_headset_watch(&backend, &node(), |reading| initial.push(reading))
+        .await
+        .unwrap();
+    assert_eq!(
+        initial,
+        [
+            HeadsetReading::Volume(12),
+            HeadsetReading::Volume(17),
+            HeadsetReading::Volume(11),
+            HeadsetReading::Bluetooth(HeadsetBluetooth::Connected),
+        ]
+    );
 
-    for expected in [12, 11, 12, 13, 12] {
-        let step = tokio::time::timeout(std::time::Duration::from_secs(1), watch.next_step())
+    let readings = [
+        HeadsetReading::Bluetooth(HeadsetBluetooth::Disconnected),
+        HeadsetReading::Volume(12),
+        HeadsetReading::Volume(11),
+        HeadsetReading::Volume(12),
+        HeadsetReading::Volume(13),
+        HeadsetReading::Volume(12),
+        HeadsetReading::Bluetooth(HeadsetBluetooth::Connected),
+    ];
+    for expected in readings {
+        let reading = tokio::time::timeout(std::time::Duration::from_secs(1), watch.next_reading())
             .await
-            .expect("wheel report available without a rescan")
+            .expect("headset report available without a rescan")
             .unwrap();
-        assert_eq!(step, expected);
+        assert_eq!(reading, expected);
     }
 
-    let mut request = vec![0; 64];
-    request[..6].copy_from_slice(&[0x02, 0x0c, 0x03, 0, 0x08, 0x0c]);
-    assert_eq!(*writes.lock().unwrap(), vec![request]);
+    let mut volume_get = vec![0; 64];
+    volume_get[..6].copy_from_slice(&[0x02, 0x0c, 0x03, 0, 0x08, 0x0c]);
+    let mut bluetooth_get = vec![0; 64];
+    bluetooth_get[..6].copy_from_slice(&[0x02, 0x0c, 0x03, 0, 0x0e, 0x0d]);
+    assert_eq!(*writes.lock().unwrap(), vec![volume_get, bluetooth_get]);
 }
 
 #[tokio::test]
@@ -251,8 +291,14 @@ async fn measured_volume_reaches_inventory_when_other_queries_time_out() {
     let mut request = vec![0; 64];
     request[..6].copy_from_slice(&[0x02, 0x0c, 0x03, 0, 0x08, 0x0c]);
     let writes = writes.lock().unwrap();
-    assert_eq!(writes.len(), 3);
-    assert_eq!(writes[2], request);
+    assert_eq!(
+        devices[0].headset_bluetooth,
+        Some(HeadsetBluetooth::Unknown)
+    );
+    let mut bluetooth_get = vec![0; 64];
+    bluetooth_get[..6].copy_from_slice(&[0x02, 0x0c, 0x03, 0, 0x0e, 0x0d]);
+    assert_eq!(writes.len(), 4);
+    assert_eq!(writes[2..], [request, bluetooth_get]);
 }
 
 #[tokio::test(start_paused = true)]

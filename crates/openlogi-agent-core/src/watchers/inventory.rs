@@ -12,9 +12,9 @@ use std::future::pending;
 use std::time::{Instant, SystemTime};
 
 use futures_lite::StreamExt as _;
-use openlogi_core::device::{DeviceInventory, RawDeviceAddress, StandaloneDevice};
+use openlogi_core::device::{DeviceInventory, HeadsetReading, RawDeviceAddress, StandaloneDevice};
 use openlogi_hid::inventory::events::{BacklightUpdate, HidppEventSource, LockKeyUpdate};
-use openlogi_hid::inventory::standalone::VolumeWatch;
+use openlogi_hid::inventory::standalone::HeadsetWatch;
 use openlogi_hid::{BackendError, ChannelRegistry, DeviceIoGate};
 use openlogi_ipc::LockKeyChange;
 use tokio::sync::{mpsc, watch};
@@ -72,12 +72,12 @@ pub enum InventoryEvent {
     /// set/route/online state looks unchanged across the gap, so the agent
     /// re-applies volatile settings on the next snapshot (#189).
     SystemWake,
-    /// An online A50 reported a hardware volume wheel change.
-    HeadsetVolumeChanged {
+    /// A standalone headset reported a reading change.
+    HeadsetReadingChanged {
         /// Raw device that reported the change.
         address: RawDeviceAddress,
-        /// Device volume step.
-        step: u8,
+        /// New vendor-protocol reading.
+        reading: HeadsetReading,
     },
     /// A keyboard firmware event carrying the latest backlight level.
     BacklightChanged {
@@ -175,15 +175,15 @@ impl RawNodeLedger {
             .collect()
     }
 
-    fn update_headset_volume(&mut self, address: &RawDeviceAddress, step: u8) -> bool {
+    fn update_headset_reading(
+        &mut self,
+        address: &RawDeviceAddress,
+        reading: HeadsetReading,
+    ) -> bool {
         let Some(entry) = self.entries.get_mut(&raw_address_key(address)) else {
             return false;
         };
-        if !entry.device.online || entry.device.headset_volume == Some(step) {
-            return false;
-        }
-        entry.device.headset_volume = Some(step);
-        true
+        entry.device.online && entry.device.apply_headset_reading(reading)
     }
 
     fn has_pending_misses(&self) -> bool {
@@ -407,7 +407,7 @@ async fn run_watcher(
         state: WatchState::default(),
         hotplug,
         hid_events,
-        volume_watches: JoinSet::new(),
+        headset_watches: JoinSet::new(),
         schedule: Schedule::new(now),
         wake_detector: WakeDetector::new(SystemTime::now(), now),
         device_io,
@@ -494,7 +494,7 @@ struct InventoryWorker {
     state: WatchState,
     hotplug: Option<openlogi_hid::backend::HotplugStream>,
     hid_events: openlogi_hid::inventory::events::EventReceiver,
-    volume_watches: JoinSet<VolumeRead>,
+    headset_watches: JoinSet<HeadsetRead>,
     schedule: Schedule,
     wake_detector: WakeDetector,
     device_io: DeviceIoGate,
@@ -502,10 +502,10 @@ struct InventoryWorker {
     rescans_open: bool,
 }
 
-struct VolumeRead {
+struct HeadsetRead {
     address: RawDeviceAddress,
-    watch: VolumeWatch,
-    result: Result<u8, BackendError>,
+    watch: HeadsetWatch,
+    result: Result<HeadsetReading, BackendError>,
 }
 
 impl InventoryWorker {
@@ -513,7 +513,7 @@ impl InventoryWorker {
         let mut trigger = ReconcileTrigger::Initial;
         loop {
             if !self.device_io.allows_io() {
-                self.volume_watches.shutdown().await;
+                self.headset_watches.shutdown().await;
                 if !self.device_io.wait_until_allowed().await {
                     return;
                 }
@@ -582,8 +582,8 @@ impl InventoryWorker {
         // Repair retries use completion, or a pass longer than
         // `FAST_RETRY_DELAY` would already be due when it returns (#1774).
         // Drain and close the old readers before getting a fresh baseline.
-        // Old queued wheel reports must not overwrite the next GET.
-        self.volume_watches.shutdown().await;
+        // Old queued headset reports must not overwrite the next GET.
+        self.headset_watches.shutdown().await;
         let started = Instant::now();
         let result = self.enumerator.enumerate().await;
         self.complete_enumeration(trigger, result, started).await
@@ -601,8 +601,8 @@ impl InventoryWorker {
             Ok(inventories) => {
                 let standalone = self.hardware.enumerate_standalone().await.map(|scan| {
                     if self.device_io.allows_io() {
-                        for (address, watch) in scan.volume_watches {
-                            self.arm_volume_watch(address, watch);
+                        for (address, watch) in scan.headset_watches {
+                            self.arm_headset_watch(address, watch);
                         }
                     }
                     scan.devices
@@ -660,10 +660,10 @@ impl InventoryWorker {
         true
     }
 
-    fn arm_volume_watch(&mut self, address: RawDeviceAddress, mut watch: VolumeWatch) {
-        self.volume_watches.spawn(async move {
-            let result = watch.next_step().await;
-            VolumeRead {
+    fn arm_headset_watch(&mut self, address: RawDeviceAddress, mut watch: HeadsetWatch) {
+        self.headset_watches.spawn(async move {
+            let result = watch.next_reading().await;
+            HeadsetRead {
                 address,
                 watch,
                 result,
@@ -671,27 +671,31 @@ impl InventoryWorker {
         });
     }
 
-    fn apply_volume_read(&mut self, read: VolumeRead) {
+    fn apply_headset_read(&mut self, read: HeadsetRead) {
         if !self.device_io.allows_io() {
             return;
         }
-        let VolumeRead {
+        let HeadsetRead {
             address,
             watch,
             result,
         } = read;
         match result {
-            Ok(step) => {
-                if self.state.raw_nodes.update_headset_volume(&address, step) {
-                    let _ = self.events.send(InventoryEvent::HeadsetVolumeChanged {
+            Ok(reading) => {
+                if self
+                    .state
+                    .raw_nodes
+                    .update_headset_reading(&address, reading)
+                {
+                    let _ = self.events.send(InventoryEvent::HeadsetReadingChanged {
                         address: address.clone(),
-                        step,
+                        reading,
                     });
                 }
-                self.arm_volume_watch(address, watch);
+                self.arm_headset_watch(address, watch);
             }
             Err(error) => {
-                debug!(%error, "A50 volume listener ended — inventory recovery remains active");
+                debug!(%error, "A50 headset listener ended — inventory recovery remains active");
             }
         }
     }
@@ -720,14 +724,14 @@ impl InventoryWorker {
                 () = self.enumerator.dead_channel_reported() => {
                     break ReconcileTrigger::DeadChannel;
                 }
-                reading = self.volume_watches.join_next(), if !self.volume_watches.is_empty() => {
+                reading = self.headset_watches.join_next(), if !self.headset_watches.is_empty() => {
                     if let Some(Ok(reading)) = reading {
-                        self.apply_volume_read(reading);
+                        self.apply_headset_read(reading);
                     }
                 }
                 allowed = self.device_io.changed() => {
                     if allowed == Some(false) {
-                        self.volume_watches.shutdown().await;
+                        self.headset_watches.shutdown().await;
                         if self.device_io.wait_until_allowed().await {
                             break ReconcileTrigger::SystemResume;
                         }
@@ -918,6 +922,7 @@ mod tests {
             battery: None,
             chat_mix: None,
             headset_volume: None,
+            headset_bluetooth: None,
         }
     }
 

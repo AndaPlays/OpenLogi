@@ -137,6 +137,7 @@ fn superseded_litra_light() -> StandaloneDevice {
         battery: None,
         chat_mix: None,
         headset_volume: None,
+        headset_bluetooth: None,
     }
 }
 

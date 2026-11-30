@@ -47,6 +47,7 @@ fn glow(identity: &str, serial: Option<&str>, online: bool) -> StandaloneDevice 
         battery: None,
         chat_mix: None,
         headset_volume: None,
+        headset_bluetooth: None,
     }
 }
 

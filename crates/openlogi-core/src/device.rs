@@ -762,6 +762,29 @@ pub struct StandaloneDevice {
     /// Hardware volume step reported by the headset.
     #[serde(default)]
     pub headset_volume: Option<u8>,
+    /// Bluetooth link status reported by the headset base, when supported.
+    #[serde(default)]
+    pub headset_bluetooth: Option<HeadsetBluetooth>,
+}
+
+/// The base station's link to a Bluetooth peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HeadsetBluetooth {
+    /// The driver supports a link status but has no valid reading.
+    Unknown,
+    /// The base reports no connected peer.
+    Disconnected,
+    /// The base reports an active connection.
+    Connected,
+}
+
+/// One headset reading delivered by the vendor protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadsetReading {
+    /// The hardware volume step.
+    Volume(u8),
+    /// The base station's Bluetooth link state.
+    Bluetooth(HeadsetBluetooth),
 }
 
 /// ChatMix step at the Game endpoint. The Voice endpoint is zero.
@@ -771,6 +794,16 @@ pub const CHAT_MIX_GAME_END: u8 = 12;
 pub const A50_VOLUME_MAX: u8 = 21;
 
 impl StandaloneDevice {
+    /// Apply one reading and report whether the snapshot changed.
+    pub fn apply_headset_reading(&mut self, reading: HeadsetReading) -> bool {
+        match reading {
+            HeadsetReading::Volume(step) => self.headset_volume.replace(step) != Some(step),
+            HeadsetReading::Bluetooth(status) => {
+                self.headset_bluetooth.replace(status) != Some(status)
+            }
+        }
+    }
+
     /// The route that reaches this device.
     #[must_use]
     pub fn route(&self) -> DeviceRoute {

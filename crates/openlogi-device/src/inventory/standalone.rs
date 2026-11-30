@@ -2,13 +2,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use openlogi_core::device::{Capabilities, DeviceKind, RawDeviceAddress, StandaloneDevice};
+use openlogi_core::device::{
+    Capabilities, DeviceKind, HeadsetBluetooth, RawDeviceAddress, StandaloneDevice,
+};
 use openlogi_device_registry::g600::{G600_DRIVER_ID, G600_NAME, matches_g600};
 use openlogi_device_registry::headset::{GAMING_HEADSET_DRIVER_ID, find_gaming_headset};
 use openlogi_device_registry::litra::find_litra;
 
 use super::InventoryError;
-pub use crate::astro_a50::VolumeWatch;
+pub use crate::astro_a50::HeadsetWatch;
 use crate::backend::HidBackend;
 use crate::write::litra_capabilities;
 
@@ -24,22 +26,22 @@ pub async fn enumerate_standalone(
     Ok(enumerate_standalone_with_watches(backend).await?.devices)
 }
 
-/// Standalone inventory and the open channels that can report wheel changes.
+/// Standalone inventory and the open channels that can report headset changes.
 pub struct StandaloneScan {
     /// The recognized devices and their initial readings.
     pub devices: Vec<StandaloneDevice>,
-    /// Volume event readers indexed by the corresponding raw device address.
-    pub volume_watches: Vec<(RawDeviceAddress, VolumeWatch)>,
+    /// Headset event readers indexed by the corresponding raw device address.
+    pub headset_watches: Vec<(RawDeviceAddress, HeadsetWatch)>,
 }
 
-/// Enumerate standalone devices and keep successful A50 volume channels open.
+/// Enumerate standalone devices and keep A50 headset channels open.
 pub async fn enumerate_standalone_with_watches(
     backend: &dyn HidBackend,
 ) -> Result<StandaloneScan, InventoryError> {
     let devices = backend.enumerate().await?;
     let mut standalone: Vec<_> = devices.iter().filter_map(standalone_device).collect();
     validate_no_ambiguous_nodes(&standalone)?;
-    let mut volume_watches = Vec::new();
+    let mut headset_watches = Vec::new();
     for (device, node) in standalone.iter_mut().filter_map(|device| {
         devices
             .iter()
@@ -66,18 +68,20 @@ pub async fn enumerate_standalone_with_watches(
                 Ok(step) => device.chat_mix = Some(step),
                 Err(error) => tracing::debug!(%error, "A50 ChatMix unavailable"),
             }
-            match crate::astro_a50::open_volume_watch(backend, node).await {
-                Ok((step, watch)) => {
-                    device.headset_volume = Some(step);
-                    volume_watches.push((device.address.clone(), watch));
-                }
-                Err(error) => tracing::debug!(%error, "A50 headset volume unavailable"),
+            device.headset_bluetooth = Some(HeadsetBluetooth::Unknown);
+            let watch = crate::astro_a50::open_headset_watch(backend, node, |reading| {
+                device.apply_headset_reading(reading);
+            })
+            .await;
+            match watch {
+                Ok(watch) => headset_watches.push((device.address.clone(), watch)),
+                Err(error) => tracing::debug!(%error, "A50 headset listener unavailable"),
             }
         }
     }
     Ok(StandaloneScan {
         devices: standalone,
-        volume_watches,
+        headset_watches,
     })
 }
 
@@ -111,6 +115,7 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
             battery: None,
             chat_mix: None,
             headset_volume: None,
+            headset_bluetooth: None,
         });
     }
 
@@ -141,6 +146,7 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
             battery: None,
             chat_mix: None,
             headset_volume: None,
+            headset_bluetooth: None,
         });
     }
 
@@ -173,6 +179,7 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
             battery: None,
             chat_mix: None,
             headset_volume: None,
+            headset_bluetooth: None,
         });
     }
 
@@ -285,6 +292,7 @@ mod tests {
             battery: None,
             chat_mix: None,
             headset_volume: None,
+            headset_bluetooth: None,
         }
     }
 

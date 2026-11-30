@@ -122,7 +122,8 @@ fn settings_changes_only_publish_for_online_inventory_routes() {
 }
 
 #[test]
-fn headset_wheel_updates_reach_observers_without_reconciling_inventory() {
+fn headset_updates_reach_observers_without_reconciling_inventory() {
+    use openlogi_core::device::{HeadsetBluetooth, HeadsetReading};
     let observable = Arc::new(ObservableState::new("test".into()));
     let mut orch = Orchestrator::new(Config::default(), Arc::clone(&observable));
     let mut headset = StandaloneDevice {
@@ -150,13 +151,14 @@ fn headset_wheel_updates_reach_observers_without_reconciling_inventory() {
         }),
         chat_mix: Some(6),
         headset_volume: Some(17),
+        headset_bluetooth: None,
     };
     let address = headset.address.clone();
     orch.refresh_inventory(&[], std::slice::from_ref(&headset), false);
     let mut subscription = observable.subscribe();
 
     for step in [12, 11, 12, 13, 12] {
-        orch.update_headset_volume(&address, step);
+        orch.update_headset_reading(&address, HeadsetReading::Volume(step));
         assert!(subscription.has_changed().unwrap());
         headset.headset_volume = Some(step);
         assert_eq!(
@@ -165,12 +167,29 @@ fn headset_wheel_updates_reach_observers_without_reconciling_inventory() {
         );
     }
 
-    orch.update_headset_volume(&address, 12);
+    for status in [HeadsetBluetooth::Connected, HeadsetBluetooth::Disconnected] {
+        orch.update_headset_reading(&address, HeadsetReading::Bluetooth(status));
+        headset.headset_bluetooth = Some(status);
+        assert!(subscription.has_changed().unwrap());
+        assert_eq!(
+            subscription.borrow_and_update().snapshot.standalone,
+            [headset.clone()]
+        );
+    }
+
+    orch.update_headset_reading(&address, HeadsetReading::Volume(12));
+    orch.update_headset_reading(
+        &address,
+        HeadsetReading::Bluetooth(HeadsetBluetooth::Disconnected),
+    );
     assert!(!subscription.has_changed().unwrap());
     headset.online = false;
     orch.refresh_inventory(&[], std::slice::from_ref(&headset), false);
     let _ = subscription.borrow_and_update();
-    orch.update_headset_volume(&address, 9);
+    orch.update_headset_reading(
+        &address,
+        HeadsetReading::Bluetooth(HeadsetBluetooth::Connected),
+    );
     assert!(!subscription.has_changed().unwrap());
     assert_eq!(observable.snapshot().standalone, [headset]);
 }

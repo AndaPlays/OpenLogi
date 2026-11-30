@@ -196,7 +196,7 @@ pub use succession::Identity;
 ///      button or an Actions Ring slot.
 /// v47: `StandaloneDevice::battery` appended for vendor-protocol headset readings.
 /// v48: `StandaloneDevice::chat_mix` appended for hardware Game/Voice balance.
-/// v49: `StandaloneDevice::headset_volume` appended for hardware volume readback.
+/// v49: `StandaloneDevice` appends hardware volume and headset Bluetooth link status.
 pub const PROTOCOL_VERSION: u32 = 49;
 
 /// Environment variable through which the agent hands a supervised helper the

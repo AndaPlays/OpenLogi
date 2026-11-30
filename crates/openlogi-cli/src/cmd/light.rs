@@ -288,6 +288,7 @@ mod tests {
             battery: None,
             chat_mix: None,
             headset_volume: None,
+            headset_bluetooth: None,
         }
     }
 
